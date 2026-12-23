@@ -95,9 +95,12 @@ if ! git config --global user.email >/dev/null 2>&1; then
   git config --global user.email "builder@localhost"
 fi
 
-# Configure git to handle large syncs more reliably.
+# Configure git for non-interactive large syncs.
 git config --global color.ui false
-git config --global transfer.fsckObjects true
+# Do not enable strict fsck globally: some upstream AOSP objects may fail strict checks.
+git config --global transfer.fsckObjects false || true
+git config --global fetch.fsckObjects false || true
+git config --global receive.fsckObjects false || true
 
 echo "==> Dependency versions"
 python3 --version

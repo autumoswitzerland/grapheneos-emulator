@@ -54,6 +54,11 @@ if [[ "${REF}" == refs/tags/* ]]; then
   fi
 fi
 
+# Avoid strict fsck failures on upstream objects.
+git config --global transfer.fsckObjects false || true
+git config --global fetch.fsckObjects false || true
+git config --global receive.fsckObjects false || true
+
 echo "==> Running repo sync"
 repo sync -j"${SYNC_JOBS}" --current-branch --fail-fast
 
