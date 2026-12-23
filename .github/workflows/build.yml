@@ -18,7 +18,7 @@ on:
       runner:
         description: "Runner label (use a high-memory/disk Linux x86_64 runner for real builds)"
         required: false
-        default: "ubuntu-24.04"
+        default: "avrea-ubuntu-latest-32-vcpu"
       build_jobs:
         description: "Parallel build jobs (auto or a positive integer)"
         required: false
@@ -39,7 +39,7 @@ concurrency:
 jobs:
   build:
     name: Build emulator image
-    runs-on: ${{ inputs.runner || 'ubuntu-24.04' }}
+    runs-on: ${{ inputs.runner || 'avrea-ubuntu-latest-32-vcpu' }}
     timeout-minutes: 720
     outputs:
       artifact_name: ${{ steps.meta.outputs.name }}
@@ -63,7 +63,7 @@ jobs:
           nproc
           free -h
           df -h
-          echo "Runner: ${{ inputs.runner || 'ubuntu-24.04' }}"
+          echo "Runner: ${{ inputs.runner || 'avrea-ubuntu-latest-32-vcpu' }}"
 
       - name: Free disk space
         run: |

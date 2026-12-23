@@ -68,7 +68,7 @@ Builds are triggered **manually only** (`workflow_dispatch`). No push or schedul
 4. Choose (defaults are predefined):
    - `grapheneos_ref`: pinned tag (recommended, e.g. `refs/tags/2026121600`) or branch (`17-qpr2`); empty uses `config/build.env` default
    - `build_variant`: `userdebug` (default) or `eng`
-   - `runner`: Linux x86_64 runner label with enough RAM/disk (default: `ubuntu-24.04`; usually too small for a full AOSP/GrapheneOS build)
+   - `runner`: Linux x86_64 runner label with enough RAM/disk (default: `avrea-ubuntu-latest-32-vcpu`)
    - `build_jobs`: `auto` (default) or a positive integer
    - `create_release`: `false` (default) / `true` to publish a GitHub Release after success
 
@@ -107,7 +107,7 @@ AOSP/GrapheneOS emulator builds are heavy. Practical CI requirements:
 - 200+ GB free disk for sources + build output
 - Long build time (often several hours on suitable runners)
 
-Standard GitHub-hosted runners may not have enough disk/RAM for a full build. Use a larger runner (self-hosted or GitHub larger runner) for reliable builds. The workflow exposes the runner label as an input.
+Standard GitHub-hosted runners may not have enough disk/RAM for a full build. The workflow default is set to `avrea-ubuntu-latest-32-vcpu` (Avrea, 32 vCPU / 128 GB / 874 GB disk) and the runner label remains configurable via workflow input.
 
 ## Security
 
