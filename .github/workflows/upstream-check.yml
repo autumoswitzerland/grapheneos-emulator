@@ -1,0 +1,68 @@
+name: Check Upstream GrapheneOS
+
+on:
+  workflow_dispatch:
+    inputs:
+      dispatch_build:
+        description: "Dispatch a build if a newer tag is found"
+        required: false
+        default: false
+        type: boolean
+      build_variant:
+        description: "Variant to build when dispatching"
+        required: false
+        default: "userdebug"
+        type: choice
+        options:
+          - userdebug
+          - eng
+
+permissions:
+  contents: read
+
+jobs:
+  check:
+    name: Check latest GrapheneOS tag
+    runs-on: ubuntu-24.04
+    permissions:
+      contents: read
+      actions: write
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v4
+
+      - name: Find latest stable tag
+        id: latest
+        run: |
+          set -euo pipefail
+          # Fetch tags from the official GrapheneOS platform manifest.
+          # Tags follow YYYYMMDDNN format.
+          LATEST="$(git ls-remote --tags https://github.com/GrapheneOS/platform_manifest.git 'refs/tags/2*' \
+            | awk -F/ '{print $3}' \
+            | grep -E '^[0-9]{10}$' \
+            | sort \
+            | tail -n 1)"
+          if [ -z "$LATEST" ]; then
+            echo "ERROR: Could not determine latest GrapheneOS tag" >&2
+            exit 1
+          fi
+          echo "latest=${LATEST}" >> "$GITHUB_OUTPUT"
+          echo "Latest GrapheneOS tag: ${LATEST}"
+
+      - name: Show configured ref
+        run: |
+          set -euo pipefail
+          grep -n '^GRAPHENEOS_REF=' config/build.env || true
+          echo "Latest upstream tag: ${{ steps.latest.outputs.latest }}"
+
+      - name: Dispatch build
+        if: ${{ github.event_name == 'workflow_dispatch' && inputs.dispatch_build == true }}
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          echo "Dispatching build for refs/tags/${{ steps.latest.outputs.latest }}"
+          gh workflow run build.yml \
+            -R "${{ github.repository }}" \
+            -f grapheneos_ref="refs/tags/${{ steps.latest.outputs.latest }}" \
+            -f build_variant="${{ inputs.build_variant || 'userdebug' }}" \
+            -f create_release=false

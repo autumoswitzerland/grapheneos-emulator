@@ -1,0 +1,229 @@
+name: Build GrapheneOS Emulator
+
+on:
+  workflow_dispatch:
+    inputs:
+      grapheneos_ref:
+        description: "GrapheneOS manifest ref (pinned tag refs/tags/YYYYMMDDNN or branch like 17-qpr2). Empty uses config default."
+        required: false
+        default: ""
+      build_variant:
+        description: "Build variant"
+        required: false
+        default: "userdebug"
+        type: choice
+        options:
+          - userdebug
+          - eng
+      runner:
+        description: "Runner label (use a high-memory/disk Linux x86_64 runner for real builds)"
+        required: false
+        default: "ubuntu-24.04"
+      build_jobs:
+        description: "Parallel build jobs (auto or a positive integer)"
+        required: false
+        default: "auto"
+      create_release:
+        description: "Create a GitHub Release after a successful build"
+        required: false
+        default: false
+        type: boolean
+
+permissions:
+  contents: read
+
+concurrency:
+  group: build-${{ github.workflow }}-${{ github.ref }}-${{ inputs.build_variant || 'userdebug' }}-${{ inputs.grapheneos_ref || 'default' }}
+  cancel-in-progress: false
+
+jobs:
+  build:
+    name: Build emulator image
+    runs-on: ${{ inputs.runner || 'ubuntu-24.04' }}
+    timeout-minutes: 720
+    outputs:
+      artifact_name: ${{ steps.meta.outputs.name }}
+      manifest_commit: ${{ steps.meta.outputs.manifest_rev }}
+      build_date: ${{ steps.meta.outputs.build_date }}
+    env:
+      GRAPHENEOS_REF: ${{ inputs.grapheneos_ref || '' }}
+      BUILD_VARIANT: ${{ inputs.build_variant || 'userdebug' }}
+      BUILD_JOBS: ${{ inputs.build_jobs || 'auto' }}
+      WORKSPACE: ${{ github.workspace }}
+      CCACHE_DIR: ${{ github.workspace }}/.ccache
+
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v4
+
+      - name: Show runner resources
+        run: |
+          set -euxo pipefail
+          uname -a
+          nproc
+          free -h
+          df -h
+          echo "Runner: ${{ inputs.runner || 'ubuntu-24.04' }}"
+
+      - name: Free disk space
+        run: |
+          set -euxo pipefail
+          # Standard GitHub-hosted runners have limited free disk; remove unused preinstalled SDKs.
+          # This is best-effort and safe on disposable CI runners.
+          sudo rm -rf /usr/share/dotnet /usr/local/lib/android /opt/ghc /opt/hostedtoolcache/CodeQL /usr/local/share/boost || true
+          sudo docker image prune -af || true
+          df -h
+
+      - name: Install dependencies
+        run: bash scripts/install-dependencies.sh
+
+      - name: Restore repo cache
+        id: cache-repo
+        uses: actions/cache@v4
+        with:
+          path: |
+            ${{ github.workspace }}/grapheneos-source/.repo
+          key: repo-${{ runner.os }}-${{ hashFiles('config/build.env') }}-${{ inputs.grapheneos_ref || github.sha }}
+          restore-keys: |
+            repo-${{ runner.os }}-${{ hashFiles('config/build.env') }}-
+            repo-${{ runner.os }}-
+
+      - name: Restore ccache
+        uses: actions/cache@v4
+        with:
+          path: ${{ github.workspace }}/.ccache
+          key: ccache-${{ runner.os }}-${{ env.BUILD_VARIANT }}-${{ hashFiles('config/build.env') }}-${{ github.run_id }}
+          restore-keys: |
+            ccache-${{ runner.os }}-${{ env.BUILD_VARIANT }}-${{ hashFiles('config/build.env') }}-
+            ccache-${{ runner.os }}-${{ env.BUILD_VARIANT }}-
+
+      - name: Sync sources
+        run: |
+          set -euo pipefail
+          if [ -z "${GRAPHENEOS_REF}" ]; then unset GRAPHENEOS_REF; fi
+          bash scripts/sync-sources.sh
+
+      - name: Configure build
+        run: |
+          set -euo pipefail
+          if [ -z "${GRAPHENEOS_REF}" ]; then unset GRAPHENEOS_REF; fi
+          bash scripts/configure-build.sh
+
+      - name: Compile
+        run: bash scripts/compile.sh
+
+      - name: Package artifacts
+        run: bash scripts/package.sh
+
+      - name: Verify artifacts
+        run: bash scripts/verify.sh
+
+      - name: Generate manifest
+        run: python3 scripts/generate-manifest.py
+
+      - name: Collect metadata
+        id: meta
+        run: |
+          set -euo pipefail
+          NAME="$(cat dist/artifact-name.txt)"
+          MANIFEST_REV="$(python3 -c "import json; print(json.load(open('dist/build-manifest.json'))['grapheneos']['manifest_commit'])")"
+          BUILD_DATE="$(python3 -c "import json; print(json.load(open('dist/build-manifest.json'))['built_at_utc'][:10].replace('-','.'))")"
+          echo "name=${NAME}" >> "$GITHUB_OUTPUT"
+          echo "manifest_rev=${MANIFEST_REV}" >> "$GITHUB_OUTPUT"
+          echo "build_date=${BUILD_DATE}" >> "$GITHUB_OUTPUT"
+
+      - name: Upload build artifacts
+        uses: actions/upload-artifact@v4
+        with:
+          name: ${{ steps.meta.outputs.name }}
+          path: |
+            dist/*.tar.zst
+            dist/*.zip
+            dist/SHA256SUMS.txt
+            dist/build-manifest.json
+          if-no-files-found: error
+          retention-days: 30
+
+  release:
+    name: Publish release
+    needs: build
+    if: ${{ github.event_name == 'workflow_dispatch' && inputs.create_release == true }}
+    runs-on: ubuntu-24.04
+    permissions:
+      contents: write
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v4
+
+      - name: Download build artifacts
+        uses: actions/download-artifact@v4
+        with:
+          name: ${{ needs.build.outputs.artifact_name }}
+          path: dist
+
+      - name: Prepare release notes
+        id: notes
+        run: |
+          set -euo pipefail
+          MANIFEST="dist/build-manifest.json"
+          NAME="${{ needs.build.outputs.artifact_name }}"
+          SHORT_COMMIT="${{ needs.build.outputs.manifest_commit }}"
+          SHORT_COMMIT="${SHORT_COMMIT:0:12}"
+          # Version scheme: YYYY.MM.DD-UPSTREAMCOMMIT (spec example)
+          TAG="${{ needs.build.outputs.build_date }}-${SHORT_COMMIT}"
+          echo "tag=${TAG}" >> "$GITHUB_OUTPUT"
+          python3 - <<'PY' > dist/RELEASE_NOTES.md
+          import json, os
+          m = json.load(open('dist/build-manifest.json'))
+          g = m['grapheneos']
+          b = m['build']
+          a = m['android']
+          print('# GrapheneOS Emulator (Unofficial Community Build)')
+          print()
+          print('> **Unofficial community build.** Not an official GrapheneOS release.')
+          print('> Emulator images are for development/testing and lack hardware-backed security features.')
+          print()
+          print('## Build details')
+          print()
+          print(f"- Target: `{b['target']}` (`{b['device']}`)")
+          print(f"- Variant: `{b['variant']}`")
+          print(f"- GrapheneOS ref: `{g['ref']}`")
+          print(f"- Manifest commit: `{g['manifest_commit']}`")
+          print(f"- Built at (UTC): `{m['built_at_utc']}`")
+          print(f"- Android build ID: `{a.get('build_id') or 'unknown'}`")
+          print(f"- Android version: `{a.get('build_version_release') or 'unknown'}` (SDK {a.get('build_version_sdk') or 'unknown'})")
+          print(f"- Fingerprint: `{a.get('build_fingerprint') or 'unknown'}`")
+          print()
+          print('## Files')
+          print()
+          for arc in m['artifacts']['archives']:
+            print(f"- `{arc['name']}` ({arc['size_bytes']} bytes, SHA-256: `{arc['sha256']}`)")
+          print('- `SHA256SUMS.txt`')
+          print('- `build-manifest.json`')
+          print()
+          print('## Verification')
+          print()
+          print('```sh')
+          print('sha256sum -c SHA256SUMS.txt')
+          print('```')
+          print()
+          print('See the repository docs for installation instructions.')
+          PY
+
+      - name: Create GitHub Release
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          set -euo pipefail
+          TAG="${{ steps.notes.outputs.tag }}"
+          # Do not clobber an existing release.
+          if gh release view "${TAG}" >/dev/null 2>&1; then
+            echo "Release ${TAG} already exists; uploading assets with --clobber disabled is not possible."
+            echo "Failing to avoid publishing ambiguous artifacts."
+            exit 1
+          fi
+          gh release create "${TAG}" \
+            --title "GrapheneOS Emulator ${TAG}" \
+            --notes-file dist/RELEASE_NOTES.md \
+            --prerelease \
+            dist/*.tar.zst dist/*.zip dist/SHA256SUMS.txt dist/build-manifest.json

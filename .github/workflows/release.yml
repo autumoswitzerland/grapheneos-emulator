@@ -1,0 +1,134 @@
+name: Publish GrapheneOS Emulator Release
+
+on:
+  workflow_dispatch:
+    inputs:
+      run_id:
+        description: "Workflow run ID that produced the build artifacts"
+        required: true
+        type: string
+      artifact_name:
+        description: "Artifact name (leave empty to use run's first artifact)"
+        required: false
+        default: ""
+      prerelease:
+        description: "Mark release as prerelease"
+        required: false
+        default: true
+        type: boolean
+
+permissions:
+  contents: read
+  actions: read
+
+jobs:
+  publish:
+    name: Publish release from build artifacts
+    runs-on: ubuntu-24.04
+    permissions:
+      contents: write
+      actions: read
+    steps:
+      - name: Download artifacts from build run
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          set -euo pipefail
+          mkdir -p dist
+          if [ -n "${{ inputs.artifact_name }}" ]; then
+            gh run download "${{ inputs.run_id }}" -R "${{ github.repository }}" -n "${{ inputs.artifact_name }}" -D dist
+          else
+            gh run download "${{ inputs.run_id }}" -R "${{ github.repository }}" -D dist
+            # If gh created a nested directory, flatten it.
+            if [ ! -f dist/build-manifest.json ]; then
+              FOUND="$(find dist -name build-manifest.json -type f | head -n 1 || true)"
+              if [ -n "$FOUND" ]; then
+                BASE="$(dirname "$FOUND")"
+                shopt -s dotglob
+                mv "$BASE"/* dist/
+              fi
+            fi
+          fi
+          ls -la dist
+
+      - name: Validate artifacts
+        run: |
+          set -euo pipefail
+          test -f dist/build-manifest.json
+          test -f dist/SHA256SUMS.txt
+          ls dist/*.zip dist/*.tar.zst >/dev/null
+          echo "==> Verifying checksums"
+          (cd dist && sha256sum -c SHA256SUMS.txt)
+
+      - name: Prepare release metadata
+        id: meta
+        run: |
+          set -euo pipefail
+          python3 - <<'PY' >> "$GITHUB_OUTPUT"
+          import json
+          m = json.load(open('dist/build-manifest.json'))
+          rev = (m.get('grapheneos', {}).get('manifest_commit') or 'unknown')[:12]
+          date = (m.get('built_at_utc') or '')[:10].replace('-', '.')
+          tag = f"{date}-{rev}"
+          name = m.get('artifacts', {}).get('name', tag)
+          print(f"tag={tag}")
+          print(f"name={name}")
+          PY
+          python3 - <<'PY' > dist/RELEASE_NOTES.md
+          import json
+          m = json.load(open('dist/build-manifest.json'))
+          g = m['grapheneos']
+          b = m['build']
+          a = m['android']
+          print('# GrapheneOS Emulator (Unofficial Community Build)')
+          print()
+          print('> **Unofficial community build.** Not an official GrapheneOS release.')
+          print('> Emulator images are for development/testing and lack hardware-backed security features.')
+          print()
+          print('## Build details')
+          print()
+          print(f"- Target: `{b['target']}` (`{b['device']}`)")
+          print(f"- Variant: `{b['variant']}`")
+          print(f"- GrapheneOS ref: `{g['ref']}`")
+          print(f"- Manifest commit: `{g['manifest_commit']}`")
+          print(f"- Built at (UTC): `{m['built_at_utc']}`")
+          print(f"- Android build ID: `{a.get('build_id') or 'unknown'}`")
+          print(f"- Android version: `{a.get('build_version_release') or 'unknown'}` (SDK {a.get('build_version_sdk') or 'unknown'})")
+          print(f"- Fingerprint: `{a.get('build_fingerprint') or 'unknown'}`")
+          print()
+          print('## Files')
+          print()
+          for arc in m['artifacts']['archives']:
+            print(f"- `{arc['name']}` ({arc['size_bytes']} bytes, SHA-256: `{arc['sha256']}`)")
+          print('- `SHA256SUMS.txt`')
+          print('- `build-manifest.json`')
+          print()
+          print('## Verification')
+          print()
+          print('```sh')
+          print('sha256sum -c SHA256SUMS.txt')
+          print('```')
+          print()
+          print('See the repository docs for installation instructions.')
+          PY
+
+      - name: Create GitHub Release
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          set -euo pipefail
+          TAG="${{ steps.meta.outputs.tag }}"
+          if gh release view "${TAG}" -R "${{ github.repository }}" >/dev/null 2>&1; then
+            echo "ERROR: Release ${TAG} already exists. Refusing to overwrite." >&2
+            exit 1
+          fi
+          PRERELEASE_FLAG=""
+          if [ "${{ inputs.prerelease }}" = "true" ]; then
+            PRERELEASE_FLAG="--prerelease"
+          fi
+          gh release create "${TAG}" \
+            -R "${{ github.repository }}" \
+            --title "GrapheneOS Emulator ${TAG}" \
+            --notes-file dist/RELEASE_NOTES.md \
+            ${PRERELEASE_FLAG} \
+            dist/*.tar.zst dist/*.zip dist/SHA256SUMS.txt dist/build-manifest.json
